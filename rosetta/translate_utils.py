@@ -210,11 +210,30 @@ def translate_by_google(
         return str(api_response.translations[0].translated_text)
 
 
+_LEGACY_OPENAI_COMPLETION_PREFIXES = (
+    "davinci-",
+    "babbage-",
+    "curie-",
+    "ada-",
+    "text-davinci-",
+    "text-curie-",
+    "text-babbage-",
+    "text-ada-",
+)
+
+
+def _is_legacy_openai_completion_model(model: str) -> bool:
+    return model.endswith("-instruct") or model.startswith(
+        _LEGACY_OPENAI_COMPLETION_PREFIXES
+    )
+
+
 def translate_by_openai(
     text: str, from_language: str, to_language: str, api_key: str
 ) -> str:
     """
-    Translate text using OpenAI's GPT-3.5-turbo-instruct engine.
+    Translate text using OpenAI's API (completions for legacy instruct/base
+    models, chat completions for modern chat models).
     param text: The text to translate.
     param from_language: The language of the text.
     param to_language: The language to translate the text into.
@@ -222,8 +241,6 @@ def translate_by_openai(
     return: The translated text.
     """
     from openai import OpenAI
-
-    client = OpenAI(api_key=api_key)
 
     OPENAI_BASE_URL = getattr(settings, "OPENAI_BASE_URL", None)
     OPENAI_MODEL = getattr(settings, "OPENAI_MODEL", None)
@@ -233,8 +250,10 @@ def translate_by_openai(
         "Translate the following text from {from_language} to {to_language}:\n\n{text}",
     )
 
+    client_kwargs = {"api_key": api_key}
     if OPENAI_BASE_URL:
-        client.base_url = OPENAI_BASE_URL
+        client_kwargs["base_url"] = OPENAI_BASE_URL
+    client = OpenAI(**client_kwargs)
 
     prompt = prompt_template.format(
         **{"from_language": from_language, "to_language": to_language, "text": text}
@@ -242,8 +261,15 @@ def translate_by_openai(
 
     llm_model = OPENAI_MODEL or "gpt-3.5-turbo-instruct"
     try:
-        response = client.completions.create(model=llm_model, prompt=prompt)
-        translation = response.choices[0].text.strip()
+        if _is_legacy_openai_completion_model(llm_model):
+            response = client.completions.create(model=llm_model, prompt=prompt)
+            translation = response.choices[0].text.strip()
+        else:
+            response = client.chat.completions.create(
+                model=llm_model,
+                messages=[{"role": "user", "content": prompt}],
+            )
+            translation = (response.choices[0].message.content or "").strip()
     except Exception as e:
         raise TranslationException("OpenAI API error: {}".format(e))
 
